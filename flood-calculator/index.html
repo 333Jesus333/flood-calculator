@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Расчётная обеспеченность паводка (СП 33-101-2003)</title>
+<style>
+  body { font-family: system-ui, sans-serif; background: #1e272e; color: #f5f6fa; max-width: 850px; margin: 20px auto; padding: 15px; }
+  .box { background: #2f3640; padding: 20px; border-radius: 10px; margin-bottom: 18px; border: 1px solid #485460; }
+  h2, h3 { margin-top: 0; color: #00a8ff; }
+  label { display: block; margin: 12px 0 5px; font-weight: 600; }
+  input, select, textarea { width: 100%; padding: 10px; border-radius: 6px; border: 1px solid #718093; background: #1e272e; color: #fff; box-sizing: border-box; font-size: 15px; }
+  .btns { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 15px; }
+  button { padding: 11px 18px; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; font-size: 14px; }
+  .b-calc { background: #00a8ff; color: #fff; }
+  .b-save { background: #4cd137; color: #1e272e; }
+  .b-demo { background: #718093; color: #fff; }
+  .b-trap { background: #e84118; color: #fff; }
+  .err { color: #ff6b6b; font-weight: bold; margin-top: 8px; }
+  .verdict { padding: 15px; border-radius: 8px; font-weight: bold; margin-top: 15px; line-height: 1.5; }
+  .ok { background: rgba(76, 209, 55, 0.15); border: 2px solid #4cd137; color: #4cd137; }
+  .bad { background: rgba(232, 65, 24, 0.15); border: 2px solid #ff6b6b; color: #ff6b6b; }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 14px; }
+  th, td { border: 1px solid #485460; padding: 7px; text-align: center; }
+</style>
+</head>
+<body>
+
+<h2>Вариант 01: Расчётная обеспеченность паводка (СП 33-101-2003)</h2>
+
+<div class="box">
+  <h3>1. Исходные данные</h3>
+  <label>Ряд максимальных годовых расходов воды Q<sub>i</sub>, м³/с (через запятую или пробел):</label>
+  <textarea id="qSeries" rows="3" placeholder="Например: 120, 95, 145, 80, 110, 160..."></textarea>
+
+  <label>Расчётная вероятность превышения (обеспеченность) P, % (п. 5.21 СП 35.13330):</label>
+  <select id="probP">
+    <option value="1">1% (повторяемость 1 раз в 100 лет — капитальные мосты)</option>
+    <option value="2">2% (1 раз в 50 лет)</option>
+    <option value="3">3% (1 раз в 33 года)</option>
+    <option value="5">5% (1 раз в 20 лет)</option>
+    <option value="10">10% (1 раз в 10 лет)</option>
+  </select>
+
+  <label>Нормированная ордината кривой обеспеченности Φ<sub>P</sub> (из Приложения Б СП 33-101-2003):</label>
+  <input type="number" id="phiP" step="0.01" placeholder="Например: 3.45 (вводится вручную по таблице СП)">
+
+  <div class="btns">
+    <button type="button" class="b-calc" onclick="calculate()">Рассчитать паводок</button>
+    <button type="button" class="b-demo" onclick="fillDemo()">Пример (n = 32 года)</button>
+    <button type="button" class="b-trap" onclick="fillTrap()">Тест ловушки (n = 8 лет)</button>
+  </div>
+  <div id="errBox" class="err"></div>
+</div>
+
+<div class="box" id="resBox" style="display:none;">
+  <h3>2. Результаты расчёта</h3>
+  <div id="stats"></div>
+  <div id="verdictBox" class="verdict"></div>
+  <div class="btns">
+    <button type="button" class="b-save" id="saveBtn" onclick="saveToSheet()">Сохранить в Google Sheets</button>
+  </div>
+  <div id="saveMsg" style="margin-top:10px; font-weight:bold;"></div>
+  <div id="tableWrap"></div>
+</div>
+
+<script>
+const SCRIPT_URL = 'https://google.com';
+let lastPayload = null;
+
+function fillDemo() {
+  document.getElementById('qSeries').value = '142, 118, 165, 94, 130, 185, 112, 150, 210, 125, 138, 172, 105, 148, 195, 115, 134, 160, 98, 144, 178, 122, 156, 202, 110, 136, 168, 102, 140, 188, 128, 152';
+  document.getElementById('probP').value = '1';
+  document.getElementById('phiP').value = '3.45';
+  document.getElementById('errBox').textContent = '';
+}
+
+function fillTrap() {
+  document.getElementById('qSeries').value = '145, 110, 180, 95, 130, 160, 115, 125';
+  document.getElementById('probP').value = '1';
+  document.getElementById('phiP').value = '3.45';
+  document.getElementById('errBox').textContent = '';
+}
+
+function calculate() {
+  const errBox = document.getElementById('errBox');
+  const resBox = document.getElementById('resBox');
+  errBox.textContent = '';
+
+  const rawText = document.getElementById('qSeries').value.trim();
+  const probP = parseFloat(document.getElementById('probP').value);
+  const phiRaw = document.getElementById('phiP').value.trim();
+
+  if (!rawText || !phiRaw) {
+    errBox.textContent = 'Ошибка: заполните все обязательные поля (ряд расходов и коэффициент Φ_P из СП).';
+    resBox.style.display = 'none';
+    return;
+  }
+
+  const parts = rawText.split(/[\s,;]+/).filter(Boolean);
+  const nums = [];
+  for (const item of parts) {
+    const val = Number(item.replace(',', '.'));
+    if (isNaN(val)) {
+      errBox.textContent = 'Ошибка ввода: обнаружено нечисловое значение «' + item + '». Вводите только числа.';
+      resBox.style.display = 'none';
+      return;
+    }
+    if (val <= 0) {
+      errBox.textContent = 'Ошибка ввода: расход воды (' + val + ' м³/с) должен быть строго больше 0.';
+      resBox.style.display = 'none';
+      return;
+    }
+    if (val > 500000) {
+      errBox.textContent = 'Ошибка ввода: нереалистично огромное значение расхода (' + val + ' м³/с). Проверьте единицы измерения.';
+      resBox.style.display = 'none';
+      return;
+    }
+    nums.push(val);
+  }
+
+  if (nums.length < 3) {
+    errBox.textContent = 'Ошибка: для статистической обработки необходимо минимум 3 года наблюдений.';
+    resBox.style.display = 'none';
+    return;
+  }
+
+  const phiP = Number(phiRaw);
+  if (isNaN(phiP) || phiP <= 0 || phiP > 15) {
+    errBox.textContent = 'Ошибка: некорректное значение ординаты Φ_P из Приложения Б СП 33-101-2003.';
+    resBox.style.display = 'none';
+    return;
+  }
+
+  const n = nums.length;
+  const sorted = [...nums].sort((a, b) => b - a);
+  const qMax = sorted[0];
+  const p1 = (1 / (n + 1)) * 100; // п. 4.4 СП 33-101-2003
+
+  const q0 = nums.reduce((acc, v) => acc + v, 0) / n; // п. 4.6 СП 33-101-2003
+  const sumSq = nums.reduce((acc, v) => acc + Math.pow((v / q0) - 1, 2), 0);
+  const cv = Math.sqrt(sumSq / (n - 1)); // п. 4.7 СП 33-101-2003
+  const qp = q0 * (1 + phiP * cv); // п. 4.11 СП 33-101-2003
+
+  // Проверка граничной ловушки
+  const isTrap = (n < 25 && probP <= 1);
+  let verdictText = '';
+  let warnText = 'Нет';
+  const verdictBox = document.getElementById('verdictBox');
+
+  if (isTrap) {
+    verdictBox.className = 'verdict bad';
+    verdictText = `ГРАНИЧНАЯ ЛОВУШКА! Ряд наблюдений слишком короткий (n = ${n} лет). Максимальный измеренный расход Q_max = ${qMax.toFixed(2)} м³/с имеет эмпирическую обеспеченность P₁ = ${p1.toFixed(2)}% и КАТЕГОРИЧЕСКИ НЕ МОЖЕТ быть принят за редкий паводок 1% (повторяемостью 1 раз в 100 лет). Требуется приведение к длинному ряду по СП 33-101-2003!`;
+    warnText = `Короткий ряд (n=${n} лет) для P=${probP}%`;
+  } else {
+    verdictBox.className = 'verdict ok';
+    verdictText = `УСЛОВИЕ ОБЕСПЕЧЕННОСТИ ВЫПОЛНЕНО: длина ряда (n = ${n} лет) достаточна для статистической оценки. Расчётный максимальный расход паводка обеспеченностью P = ${probP}% составляет Q_P = ${qp.toFixed(2)} м³/с (по п. 4.11 СП 33-101-2003).`;
+  }
+
+  verdictBox.textContent = verdictText;
+  document.getElementById('stats').innerHTML = `
+    <p>Число лет наблюдений <b>n</b>: ${n} лет | Максимум ряда <b>Q<sub>max</sub></b>: ${qMax.toFixed(2)} м³/с (эмпирич. P₁ = ${p1.toFixed(2)}%)</p>
+    <p>Средний многолетний расход <b>Q<sub>0</sub></b>: ${q0.toFixed(2)} м³/с | Коэффициент вариации <b>C<sub>v</sub></b>: ${cv.toFixed(3)}</p>
+    <p style="font-size:17px;">Расчётный максимальный расход <b>Q<sub>${probP}%</sub></b>: <b>${isTrap ? 'ЗАБЛОКИРОВАНО (короткий ряд)' : qp.toFixed(2) + ' м³/с'}</b></p>
+  `;
+
+  let rowsHtml = '<table><tr><th>№ (m)</th><th>Расход Q<sub>m</sub>, м³/с</th><th>Обеспеченность P<sub>m</sub>, %</th></tr>';
+  sorted.slice(0, 10).forEach((val, idx) => {
+    const pm = ((idx + 1) / (n + 1)) * 100;
+    rowsHtml += `<tr><td>${idx + 1}</td><td>${val.toFixed(2)}</td><td>${pm.toFixed(2)}%</td></tr>`;
+  });
+  if (n > 10) rowsHtml += `<tr><td colspan="3">... показано первые 10 из ${n} лет ...</td></tr>`;
+  rowsHtml += '</table>';
+  document.getElementById('tableWrap').innerHTML = rowsHtml;
+
+  resBox.style.display = 'block';
+  document.getElementById('saveMsg').textContent = '';
+
+  lastPayload = {
+    variant: 'Вариант 01',
+    toolName: 'Расчётная обеспеченность паводка (СП 33-101-2003)',
+    inputs: { n_years: n, probP_percent: probP, phiP: phiP, qMax: qMax },
+    results: { q0: Number(q0.toFixed(2)), cv: Number(cv.toFixed(3)), qp: isTrap ? 'Заблокировано' : Number(qp.toFixed(2)) },
+    conclusion: verdictText,
+    warnings: warnText
+  };
+}
+
+async function saveToSheet() {
+  if (!lastPayload) return;
+  const msg = document.getElementById('saveMsg');
+  const btn = document.getElementById('saveBtn');
+  btn.disabled = true;
+  msg.style.color = '#00a8ff';
+  msg.textContent = 'Отправка в Google Таблицу...';
+  try {
+    await fetch(SCRIPT_URL, {
+      method: 'POST',
+      mode: 'no-cors',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(lastPayload)
+    });
+    msg.style.color = '#4cd137';
+    msg.textContent = 'Данные успешно сохранены в лист «ПЗ_27_30_Паводок_Стадник»!';
+  } catch (e) {
+    msg.style.color = '#ff6b6b';
+    msg.textContent = 'Ошибка отправки: ' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+</script>
+</body>
+</html>
